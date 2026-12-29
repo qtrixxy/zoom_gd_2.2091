@@ -1,0 +1,26 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"mac": "2.2091"
+	},
+	"id": "custom.pause-zoom",
+	"name": "Pause Zoom",
+	"version": "v1.0.0",
+	"developer": "Custom",
+	"description": "Zoom and pan in the pause menu like Zoooom!",
+	"settings": {
+		"toggle-pause-ui": {
+			"type": "keybind",
+			"name": "Toggle Pause Menu",
+			"default": "Home"
+		},
+		"zoom-speed": {
+			"type": "float",
+			"name": "Zoom Speed",
+			"default": 0.15,
+			"min": 0.05,
+			"max": 1.0
+		}
+	}
+}
