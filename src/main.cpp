@@ -60,6 +60,49 @@ namespace {
         pl->setScale(s_currentZoom);
         pl->setPosition(ccpAdd(winSize / 2.f, s_currentPan));
     }
+
+    class ZoomTicker : public CCObject {
+    public:
+        void tick(float dt) {
+            if (!s_isPaused) return;
+            auto* pl = PlayLayer::get();
+            if (!pl) return;
+
+            float t = 1.0f - std::exp(-22.0f * std::min(dt, 0.05f));
+            s_currentZoom += (s_targetZoom - s_currentZoom) * t;
+            s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
+            s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
+
+            if (std::abs(s_targetZoom - s_currentZoom) < 0.0002f) {
+                s_currentZoom = s_targetZoom;
+            }
+            if (std::abs(s_targetPan.x - s_currentPan.x) < 0.02f &&
+                std::abs(s_targetPan.y - s_currentPan.y) < 0.02f) {
+                s_currentPan = s_targetPan;
+            }
+
+            applyTransform(pl);
+        }
+    };
+
+    ZoomTicker* s_ticker = nullptr;
+
+    void startTicker() {
+        if (!s_ticker) {
+            s_ticker = new ZoomTicker();
+        }
+        auto* sched = CCDirector::sharedDirector()->getScheduler();
+        sched->unscheduleSelector(schedule_selector(ZoomTicker::tick), s_ticker);
+        sched->scheduleSelector(schedule_selector(ZoomTicker::tick), s_ticker, 0.f, false);
+    }
+
+    void stopTicker() {
+        if (s_ticker) {
+            CCDirector::sharedDirector()->getScheduler()->unscheduleSelector(
+                schedule_selector(ZoomTicker::tick), s_ticker
+            );
+        }
+    }
 }
 
 class $modify(ZoomPauseLayer, PauseLayer) {
@@ -81,7 +124,7 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         this->setTouchEnabled(true);
         this->setTouchMode(kCCTouchesOneByOne);
         this->setTouchPriority(10);
-        this->scheduleUpdate();
+        startTicker();
 
         this->addEventListener(
             KeybindSettingPressedEventV3(Mod::get(), "toggle-pause-ui"),
@@ -93,30 +136,8 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         );
     }
 
-    void update(float dt) {
-        PauseLayer::update(dt);
-        if (!s_isPaused) return;
-        auto* pl = PlayLayer::get();
-        if (!pl) return;
-
-        float t = 1.0f - std::exp(-22.0f * std::min(dt, 0.05f));
-        s_currentZoom += (s_targetZoom - s_currentZoom) * t;
-        s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
-        s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
-
-        if (std::abs(s_targetZoom - s_currentZoom) < 0.0002f) {
-            s_currentZoom = s_targetZoom;
-        }
-        if (std::abs(s_targetPan.x - s_currentPan.x) < 0.02f &&
-            std::abs(s_targetPan.y - s_currentPan.y) < 0.02f) {
-            s_currentPan = s_targetPan;
-        }
-
-        applyTransform(pl);
-    }
-
     void onExit() {
-        this->unscheduleUpdate();
+        stopTicker();
         if (s_pauseLayer == this) {
             s_pauseLayer = nullptr;
         }
@@ -149,24 +170,28 @@ class $modify(ZoomPauseLayer, PauseLayer) {
     }
 
     void onResume(CCObject* sender) {
+        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onResume(sender);
     }
 
     void onRestart(CCObject* sender) {
+        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onRestart(sender);
     }
 
     void onRestartFull(CCObject* sender) {
+        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onRestartFull(sender);
     }
 
     void onQuit(CCObject* sender) {
+        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onQuit(sender);
