@@ -1,24 +1,23 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCMouseDispatcher.hpp>
+#include <algorithm>
 
 using namespace geode::prelude;
 
 namespace {
     bool s_isPaused = false;
-    bool s_isPanning = false;
     bool s_uiHidden = false;
     float s_zoom = 1.0f;
-    CCPoint s_panOffset = {0.f, 0.f};
-    CCPoint s_lastMousePos = {0.f, 0.f};
+    CCPoint s_panOffset = CCPointZero;
 
     void resetView(PlayLayer* pl) {
         s_zoom = 1.0f;
-        s_panOffset = {0.f, 0.f};
+        s_panOffset = CCPointZero;
         s_uiHidden = false;
         if (pl) {
             pl->setScale(1.0f);
-            pl->setPosition({0.f, 0.f});
+            pl->setPosition(CCPointZero);
         }
     }
 
@@ -26,30 +25,62 @@ namespace {
         if (!pl) return;
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         pl->setAnchorPoint({0.5f, 0.5f});
-        pl->setIgnoreAnchorPointForPosition(false);
+        pl->ignoreAnchorPointForPosition(false);
         pl->setScale(s_zoom);
-        pl->setPosition((winSize / 2.f) + s_panOffset);
+        pl->setPosition(ccpAdd(winSize / 2.f, s_panOffset));
     }
 }
 
 class $modify(ZoomPauseLayer, PauseLayer) {
+    struct Fields {
+        bool m_dragging = false;
+        CCPoint m_lastPos = CCPointZero;
+    };
+
     void customSetup() {
         PauseLayer::customSetup();
         s_isPaused = true;
         s_uiHidden = false;
 
-        this->addEventListener<KeybindSettingPressedEventV3>(
-            [this](KeybindSettingPressedEventV3* event, bool down) {
-                if (!down || !s_isPaused) return ListenerResult::Propagate;
+        this->setTouchEnabled(true);
+        this->setTouchMode(kCCTouchesOneByOne);
+        this->setTouchPriority(10);
+
+        this->addEventListener(
+            KeybindSettingPressedEventV3(Mod::get(), "toggle-pause-ui"),
+            [this](Keybind const& keybind, bool down, bool repeat, double timestamp) {
+                if (!down || repeat || !s_isPaused) return ListenerResult::Propagate;
                 s_uiHidden = !s_uiHidden;
                 for (auto* child : CCArrayExt<CCNode*>(this->getChildren())) {
                     child->setVisible(!s_uiHidden);
                 }
                 this->setOpacity(s_uiHidden ? 0 : 75);
                 return ListenerResult::Stop;
-            },
-            Mod::get()->getSetting("toggle-pause-ui")
+            }
         );
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent* event) {
+        if (!s_isPaused || !PlayLayer::get()) return false;
+        m_fields->m_dragging = true;
+        m_fields->m_lastPos = touch->getLocation();
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent* event) {
+        if (!s_isPaused || !m_fields->m_dragging || !PlayLayer::get()) return;
+        CCPoint current = touch->getLocation();
+        s_panOffset = ccpAdd(s_panOffset, ccpSub(current, m_fields->m_lastPos));
+        m_fields->m_lastPos = current;
+        applyTransform(PlayLayer::get());
+    }
+
+    void ccTouchEnded(CCTouch* touch, CCEvent* event) {
+        m_fields->m_dragging = false;
+    }
+
+    void ccTouchCancelled(CCTouch* touch, CCEvent* event) {
+        m_fields->m_dragging = false;
     }
 
     void onResume(CCObject* sender) {
@@ -80,7 +111,7 @@ class $modify(ZoomPauseLayer, PauseLayer) {
 class $modify(ZoomMouseDispatcher, CCMouseDispatcher) {
     bool dispatchScrollMSG(float y, float x) {
         if (s_isPaused && PlayLayer::get()) {
-            float speed = Mod::get()->getSettingValue<double>("zoom-speed");
+            float speed = static_cast<float>(Mod::get()->getSettingValue<double>("zoom-speed"));
             float factor = (y < 0) ? (1.0f + speed) : (1.0f / (1.0f + speed));
             s_zoom = std::clamp(s_zoom * factor, 0.2f, 25.0f);
             applyTransform(PlayLayer::get());
@@ -89,27 +120,3 @@ class $modify(ZoomMouseDispatcher, CCMouseDispatcher) {
         return CCMouseDispatcher::dispatchScrollMSG(y, x);
     }
 };
-
-$execute {
-    // Middle-click drag panning via mouse events
-    new EventListener<EventFilter<MouseEvent>>(+[](MouseEvent* event) {
-        if (!s_isPaused || !PlayLayer::get()) return ListenerResult::Propagate;
-
-        if (event->button == MouseButton::Middle) {
-            s_isPanning = event->down;
-            s_lastMousePos = getMousePos();
-            return ListenerResult::Stop;
-        }
-        return ListenerResult::Propagate;
-    });
-
-    new EventListener<EventFilter<MouseMoveEvent>>(+[](MouseMoveEvent* event) {
-        if (s_isPaused && s_isPanning && PlayLayer::get()) {
-            CCPoint current = getMousePos();
-            s_panOffset += (current - s_lastMousePos);
-            s_lastMousePos = current;
-            applyTransform(PlayLayer::get());
-        }
-        return ListenerResult::Propagate;
-    });
-}
