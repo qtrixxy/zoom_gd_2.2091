@@ -21,6 +21,17 @@ namespace {
     PauseLayer* s_pauseLayer = nullptr;
     auto s_lastFrameTime = std::chrono::steady_clock::now();
 
+    CCPoint clampPan(CCPoint pan, float zoom) {
+        if (zoom <= 1.0005f) return CCPointZero;
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        float maxX = (winSize.width * (zoom - 1.0f)) * 0.5f;
+        float maxY = (winSize.height * (zoom - 1.0f)) * 0.5f;
+        return {
+            std::clamp(pan.x, -maxX, maxX),
+            std::clamp(pan.y, -maxY, maxY)
+        };
+    }
+
     void setPauseUIVisible(bool visible) {
         s_uiHidden = !visible;
         if (!s_pauseLayer) return;
@@ -57,6 +68,7 @@ namespace {
             pl->setPosition(CCPointZero);
             return;
         }
+        s_currentPan = clampPan(s_currentPan, s_currentZoom);
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         pl->setAnchorPoint({0.5f, 0.5f});
         pl->ignoreAnchorPointForPosition(false);
@@ -76,6 +88,7 @@ class $modify(ZoomDirector, CCDirector) {
                 float clampedDt = std::clamp(dt, 0.0001f, 0.05f);
                 float t = 1.0f - std::exp(-22.0f * clampedDt);
 
+                s_targetPan = clampPan(s_targetPan, s_targetZoom);
                 s_currentZoom += (s_targetZoom - s_currentZoom) * t;
                 s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
                 s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
@@ -147,7 +160,10 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         if (!s_isPaused || !m_fields->m_dragging || !PlayLayer::get()) return;
         if (s_targetZoom <= 1.001f) return;
         CCPoint current = touch->getLocation();
-        s_targetPan = ccpAdd(s_targetPan, ccpSub(current, m_fields->m_lastPos));
+        s_targetPan = clampPan(
+            ccpAdd(s_targetPan, ccpSub(current, m_fields->m_lastPos)),
+            s_targetZoom
+        );
         m_fields->m_lastPos = current;
     }
 
@@ -204,7 +220,10 @@ class $modify(ZoomMouseDispatcher, CCMouseDispatcher) {
                 CCPoint mouseRel = ccpSub(getMousePos(), center);
                 float ratio = nextTarget / prevTarget;
 
-                s_targetPan = ccpSub(mouseRel, ccpMult(ccpSub(mouseRel, s_targetPan), ratio));
+                s_targetPan = clampPan(
+                    ccpSub(mouseRel, ccpMult(ccpSub(mouseRel, s_targetPan), ratio)),
+                    nextTarget
+                );
                 s_targetZoom = nextTarget;
 
                 if (!s_uiHidden) {
