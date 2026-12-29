@@ -2,14 +2,20 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCMouseDispatcher.hpp>
 #include <algorithm>
+#include <cmath>
 
 using namespace geode::prelude;
 
 namespace {
     bool s_isPaused = false;
     bool s_uiHidden = false;
-    float s_zoom = 1.0f;
-    CCPoint s_panOffset = CCPointZero;
+
+    float s_currentZoom = 1.0f;
+    float s_targetZoom = 1.0f;
+
+    CCPoint s_currentPan = CCPointZero;
+    CCPoint s_targetPan = CCPointZero;
+
     PauseLayer* s_pauseLayer = nullptr;
 
     void setPauseUIVisible(bool visible) {
@@ -22,8 +28,10 @@ namespace {
     }
 
     void resetView(PlayLayer* pl) {
-        s_zoom = 1.0f;
-        s_panOffset = CCPointZero;
+        s_currentZoom = 1.0f;
+        s_targetZoom = 1.0f;
+        s_currentPan = CCPointZero;
+        s_targetPan = CCPointZero;
         s_uiHidden = false;
         if (pl) {
             pl->setScale(1.0f);
@@ -35,9 +43,11 @@ namespace {
 
     void applyTransform(PlayLayer* pl) {
         if (!pl) return;
-        if (s_zoom <= 1.001f) {
-            s_zoom = 1.0f;
-            s_panOffset = CCPointZero;
+        if (s_currentZoom <= 1.0005f && s_targetZoom <= 1.0005f) {
+            s_currentZoom = 1.0f;
+            s_targetZoom = 1.0f;
+            s_currentPan = CCPointZero;
+            s_targetPan = CCPointZero;
             pl->setScale(1.0f);
             pl->setAnchorPoint(CCPointZero);
             pl->ignoreAnchorPointForPosition(true);
@@ -47,8 +57,8 @@ namespace {
         auto winSize = CCDirector::sharedDirector()->getWinSize();
         pl->setAnchorPoint({0.5f, 0.5f});
         pl->ignoreAnchorPointForPosition(false);
-        pl->setScale(s_zoom);
-        pl->setPosition(ccpAdd(winSize / 2.f, s_panOffset));
+        pl->setScale(s_currentZoom);
+        pl->setPosition(ccpAdd(winSize / 2.f, s_currentPan));
     }
 }
 
@@ -63,12 +73,15 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         s_pauseLayer = this;
         s_isPaused = true;
         s_uiHidden = false;
-        s_zoom = 1.0f;
-        s_panOffset = CCPointZero;
+        s_currentZoom = 1.0f;
+        s_targetZoom = 1.0f;
+        s_currentPan = CCPointZero;
+        s_targetPan = CCPointZero;
 
         this->setTouchEnabled(true);
         this->setTouchMode(kCCTouchesOneByOne);
         this->setTouchPriority(10);
+        this->scheduleUpdate();
 
         this->addEventListener(
             KeybindSettingPressedEventV3(Mod::get(), "toggle-pause-ui"),
@@ -80,7 +93,30 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         );
     }
 
+    void update(float dt) {
+        PauseLayer::update(dt);
+        if (!s_isPaused) return;
+        auto* pl = PlayLayer::get();
+        if (!pl) return;
+
+        float t = 1.0f - std::exp(-22.0f * std::min(dt, 0.05f));
+        s_currentZoom += (s_targetZoom - s_currentZoom) * t;
+        s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
+        s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
+
+        if (std::abs(s_targetZoom - s_currentZoom) < 0.0002f) {
+            s_currentZoom = s_targetZoom;
+        }
+        if (std::abs(s_targetPan.x - s_currentPan.x) < 0.02f &&
+            std::abs(s_targetPan.y - s_currentPan.y) < 0.02f) {
+            s_currentPan = s_targetPan;
+        }
+
+        applyTransform(pl);
+    }
+
     void onExit() {
+        this->unscheduleUpdate();
         if (s_pauseLayer == this) {
             s_pauseLayer = nullptr;
         }
@@ -98,11 +134,10 @@ class $modify(ZoomPauseLayer, PauseLayer) {
 
     void ccTouchMoved(CCTouch* touch, CCEvent* event) {
         if (!s_isPaused || !m_fields->m_dragging || !PlayLayer::get()) return;
-        if (s_zoom <= 1.001f) return;
+        if (s_targetZoom <= 1.001f) return;
         CCPoint current = touch->getLocation();
-        s_panOffset = ccpAdd(s_panOffset, ccpSub(current, m_fields->m_lastPos));
+        s_targetPan = ccpAdd(s_targetPan, ccpSub(current, m_fields->m_lastPos));
         m_fields->m_lastPos = current;
-        applyTransform(PlayLayer::get());
     }
 
     void ccTouchEnded(CCTouch* touch, CCEvent* event) {
@@ -143,15 +178,29 @@ class $modify(ZoomMouseDispatcher, CCMouseDispatcher) {
         if (s_isPaused && PlayLayer::get()) {
             float speed = static_cast<float>(Mod::get()->getSettingValue<double>("zoom-speed"));
             float factor = (y < 0) ? (1.0f + speed) : (1.0f / (1.0f + speed));
-            s_zoom = std::clamp(s_zoom * factor, 1.0f, 25.0f);
+            float prevTarget = s_targetZoom;
+            float nextTarget = std::clamp(prevTarget * factor, 1.0f, 25.0f);
 
-            if (s_zoom > 1.001f && !s_uiHidden) {
-                setPauseUIVisible(false);
-            } else if (s_zoom <= 1.001f && s_uiHidden) {
-                setPauseUIVisible(true);
+            if (nextTarget <= 1.001f) {
+                s_targetZoom = 1.0f;
+                s_targetPan = CCPointZero;
+                if (s_uiHidden) {
+                    setPauseUIVisible(true);
+                }
+            } else {
+                auto winSize = CCDirector::sharedDirector()->getWinSize();
+                CCPoint center = winSize / 2.f;
+                CCPoint mouseRel = ccpSub(getMousePos(), center);
+                float ratio = nextTarget / prevTarget;
+
+                s_targetPan = ccpSub(mouseRel, ccpMult(ccpSub(mouseRel, s_targetPan), ratio));
+                s_targetZoom = nextTarget;
+
+                if (!s_uiHidden) {
+                    setPauseUIVisible(false);
+                }
             }
 
-            applyTransform(PlayLayer::get());
             return true;
         }
         return CCMouseDispatcher::dispatchScrollMSG(y, x);
