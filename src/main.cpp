@@ -1,8 +1,10 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCMouseDispatcher.hpp>
+#include <Geode/modify/CCDirector.hpp>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 using namespace geode::prelude;
 
@@ -17,6 +19,7 @@ namespace {
     CCPoint s_targetPan = CCPointZero;
 
     PauseLayer* s_pauseLayer = nullptr;
+    auto s_lastFrameTime = std::chrono::steady_clock::now();
 
     void setPauseUIVisible(bool visible) {
         s_uiHidden = !visible;
@@ -60,50 +63,38 @@ namespace {
         pl->setScale(s_currentZoom);
         pl->setPosition(ccpAdd(winSize / 2.f, s_currentPan));
     }
-
-    class ZoomTicker : public CCObject {
-    public:
-        void tick(float dt) {
-            if (!s_isPaused) return;
-            auto* pl = PlayLayer::get();
-            if (!pl) return;
-
-            float t = 1.0f - std::exp(-22.0f * std::min(dt, 0.05f));
-            s_currentZoom += (s_targetZoom - s_currentZoom) * t;
-            s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
-            s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
-
-            if (std::abs(s_targetZoom - s_currentZoom) < 0.0002f) {
-                s_currentZoom = s_targetZoom;
-            }
-            if (std::abs(s_targetPan.x - s_currentPan.x) < 0.02f &&
-                std::abs(s_targetPan.y - s_currentPan.y) < 0.02f) {
-                s_currentPan = s_targetPan;
-            }
-
-            applyTransform(pl);
-        }
-    };
-
-    ZoomTicker* s_ticker = nullptr;
-
-    void startTicker() {
-        if (!s_ticker) {
-            s_ticker = new ZoomTicker();
-        }
-        auto* sched = CCDirector::sharedDirector()->getScheduler();
-        sched->unscheduleSelector(schedule_selector(ZoomTicker::tick), s_ticker);
-        sched->scheduleSelector(schedule_selector(ZoomTicker::tick), s_ticker, 0.f, false);
-    }
-
-    void stopTicker() {
-        if (s_ticker) {
-            CCDirector::sharedDirector()->getScheduler()->unscheduleSelector(
-                schedule_selector(ZoomTicker::tick), s_ticker
-            );
-        }
-    }
 }
+
+class $modify(ZoomDirector, CCDirector) {
+    void drawScene() {
+        auto now = std::chrono::steady_clock::now();
+        float dt = std::chrono::duration<float>(now - s_lastFrameTime).count();
+        s_lastFrameTime = now;
+
+        if (s_isPaused) {
+            if (auto* pl = PlayLayer::get()) {
+                float clampedDt = std::clamp(dt, 0.0001f, 0.05f);
+                float t = 1.0f - std::exp(-22.0f * clampedDt);
+
+                s_currentZoom += (s_targetZoom - s_currentZoom) * t;
+                s_currentPan.x += (s_targetPan.x - s_currentPan.x) * t;
+                s_currentPan.y += (s_targetPan.y - s_currentPan.y) * t;
+
+                if (std::abs(s_targetZoom - s_currentZoom) < 0.0002f) {
+                    s_currentZoom = s_targetZoom;
+                }
+                if (std::abs(s_targetPan.x - s_currentPan.x) < 0.02f &&
+                    std::abs(s_targetPan.y - s_currentPan.y) < 0.02f) {
+                    s_currentPan = s_targetPan;
+                }
+
+                applyTransform(pl);
+            }
+        }
+
+        CCDirector::drawScene();
+    }
+};
 
 class $modify(ZoomPauseLayer, PauseLayer) {
     struct Fields {
@@ -120,11 +111,11 @@ class $modify(ZoomPauseLayer, PauseLayer) {
         s_targetZoom = 1.0f;
         s_currentPan = CCPointZero;
         s_targetPan = CCPointZero;
+        s_lastFrameTime = std::chrono::steady_clock::now();
 
         this->setTouchEnabled(true);
         this->setTouchMode(kCCTouchesOneByOne);
         this->setTouchPriority(10);
-        startTicker();
 
         this->addEventListener(
             KeybindSettingPressedEventV3(Mod::get(), "toggle-pause-ui"),
@@ -137,7 +128,6 @@ class $modify(ZoomPauseLayer, PauseLayer) {
     }
 
     void onExit() {
-        stopTicker();
         if (s_pauseLayer == this) {
             s_pauseLayer = nullptr;
         }
@@ -170,28 +160,24 @@ class $modify(ZoomPauseLayer, PauseLayer) {
     }
 
     void onResume(CCObject* sender) {
-        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onResume(sender);
     }
 
     void onRestart(CCObject* sender) {
-        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onRestart(sender);
     }
 
     void onRestartFull(CCObject* sender) {
-        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onRestartFull(sender);
     }
 
     void onQuit(CCObject* sender) {
-        stopTicker();
         s_isPaused = false;
         resetView(PlayLayer::get());
         PauseLayer::onQuit(sender);
